@@ -5,15 +5,18 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
+  RefreshControl,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../../theme';
 import { Badge } from '../../components/Badge';
 import { Inspection } from '../../types';
 import { getInspections } from '../../database';
+import { pullServerData } from '../../sync';
 
 interface ScheduleScreenProps {
   onSelectInspection: (inspection: Inspection) => void;
+  refreshTrigger?: number;
 }
 
 interface CalendarCell {
@@ -97,10 +100,12 @@ function buildCalendarGrid(year: number, month: number): CalendarCell[] {
 
 export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
   onSelectInspection,
+  refreshTrigger = 0,
 }) => {
   const today = useMemo(() => new Date(), []);
 
   const [inspections, setInspections] = useState<Inspection[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
   const [viewYear, setViewYear] = useState(today.getFullYear());
   const [viewMonth, setViewMonth] = useState(today.getMonth());
   const [selectedDate, setSelectedDate] = useState<{
@@ -115,7 +120,15 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
 
   useEffect(() => {
     getInspections().then(setInspections);
-  }, []);
+  }, [refreshTrigger]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await pullServerData();
+    const updated = await getInspections();
+    setInspections(updated);
+    setRefreshing(false);
+  };
 
   const calendarCells = useMemo(
     () => buildCalendarGrid(viewYear, viewMonth),
@@ -222,7 +235,10 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
   const isSelectedToday = isSameDay(selectedDate, todayObj);
 
   return (
-    <ScrollView style={styles.container}>
+    <ScrollView
+      style={styles.container}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
+    >
       <View style={styles.content}>
         {/* Title Row */}
         <View style={styles.titleRow}>

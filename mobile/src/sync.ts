@@ -81,10 +81,27 @@ export type SyncResult = {
   pulledInspections?: number;
 };
 
-export async function pullServerData(userId?: string): Promise<number> {
+export interface PullSyncResult {
+  isOnline: boolean;
+  success: boolean;
+  count: number;
+  errorMessage?: string;
+}
+
+/**
+ * Baixa as inspeções e snapshots mais recentes da API AWS para o SQLite local.
+ */
+export async function pullServerDataDetailed(userId?: string): Promise<PullSyncResult> {
   const netState = await NetInfo.fetch();
   const isOnline = Boolean(netState.isConnected && netState.isInternetReachable !== false);
-  if (!isOnline) return 0;
+  if (!isOnline) {
+    return {
+      isOnline: false,
+      success: false,
+      count: 0,
+      errorMessage: 'Sem conexão com a internet.',
+    };
+  }
 
   try {
     const serverData = await fetchServerSyncData(userId);
@@ -93,11 +110,26 @@ export async function pullServerData(userId?: string): Promise<number> {
       'SUCCESS',
       `${serverData.inspecoes.length} inspeção(ões) sincronizada(s) do servidor.`
     );
-    return serverData.inspecoes.length;
+    return {
+      isOnline: true,
+      success: true,
+      count: serverData.inspecoes.length,
+    };
   } catch (err: any) {
-    console.log('[Pull Sync] Servidor indisponível ou modo offline:', err.message);
-    return 0;
+    const msg = err?.message || 'Servidor indisponível';
+    console.log('[Pull Sync] Servidor indisponível ou modo offline:', msg);
+    return {
+      isOnline: true,
+      success: false,
+      count: 0,
+      errorMessage: msg,
+    };
   }
+}
+
+export async function pullServerData(userId?: string): Promise<number> {
+  const result = await pullServerDataDetailed(userId);
+  return result.count;
 }
 
 export async function processOutboxQueue(): Promise<SyncResult> {

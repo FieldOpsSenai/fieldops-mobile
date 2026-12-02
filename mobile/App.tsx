@@ -13,7 +13,7 @@ import NetInfo from '@react-native-community/netinfo';
 import { colors } from './src/theme';
 import { initDatabase, getSyncStats, getInspectionById } from './src/database';
 import { loadSessionTokens, logoutFromApi, initApiUrl } from './src/api';
-import { pullServerData } from './src/sync';
+import { pullServerData, pullServerDataDetailed } from './src/sync';
 import { Inspection, User } from './src/types';
 import { Header } from './src/components/Header';
 import { BottomTabs, TabKey } from './src/components/BottomTabs';
@@ -40,23 +40,34 @@ export default function App() {
   const [selectedInspection, setSelectedInspection] = useState<Inspection | null>(null);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [isOnline, setIsOnline] = useState(true);
+  const [isReloading, setIsReloading] = useState(false);
+  const [syncVersion, setSyncVersion] = useState(0);
 
-  // Inicializa o banco SQLite e restaura sessão
+  // Inicializa o banco SQLite e restaura sessão sem bloquear o boot na rede
   useEffect(() => {
     async function setup() {
+      let restoredUser: User | null = null;
       try {
         await initDatabase();
         await initApiUrl();
-        const savedUser = await loadSessionTokens();
-        if (savedUser) {
-          setCurrentUser(savedUser);
-          await pullServerData(savedUser.id);
+        restoredUser = await loadSessionTokens();
+        if (restoredUser) {
+          setCurrentUser(restoredUser);
         }
-        const stats = await getSyncStats();
-        setPendingSyncCount(stats.pending);
-        setDbReady(true);
+        try {
+          const stats = await getSyncStats();
+          setPendingSyncCount(stats.pending);
+        } catch {}
       } catch (err) {
         console.error('Falha ao iniciar SQLite:', err);
+      } finally {
+        setDbReady(true);
+      }
+
+      if (restoredUser) {
+        await pullServerData(restoredUser.id);
+        setSyncVersion((v) => v + 1);
+        await refreshSyncBadge();
       }
     }
     setup();
@@ -74,6 +85,35 @@ export default function App() {
       setPendingSyncCount(stats.pending);
     } catch (err) {
       console.log('Erro ao atualizar badge de sync:', err);
+    }
+  };
+
+  const handleReloadFromAws = async () => {
+    if (!currentUser || isReloading) return;
+    try {
+      setIsReloading(true);
+      const res = await pullServerDataDetailed(currentUser.id);
+      setSyncVersion((v) => v + 1);
+      await refreshSyncBadge();
+
+      if (!res.isOnline) {
+        Alert.alert(
+          'Sem Conexão',
+          'O dispositivo está offline. Conecte-se à internet para buscar novas entradas da AWS.'
+        );
+      } else if (!res.success) {
+        Alert.alert(
+          'Falha ao Atualizar',
+          res.errorMessage || 'Não foi possível buscar as entradas da AWS.'
+        );
+      } else {
+        Alert.alert(
+          'AWS Atualizada',
+          `${res.count} inspeção(ões) carregada(s) do servidor.`
+        );
+      }
+    } finally {
+      setIsReloading(false);
     }
   };
 
@@ -158,6 +198,8 @@ export default function App() {
           syncPendingCount={pendingSyncCount}
           userName={currentUser.name}
           onSyncPress={() => setActiveTab('sync')}
+          onReloadFromServer={handleReloadFromAws}
+          isReloading={isReloading}
           onLogout={handleLogout}
         />
       )}
@@ -168,19 +210,37 @@ export default function App() {
           <DashboardScreen
             onSelectInspection={handleSelectInspection}
             onNavigateTab={(tab) => setActiveTab(tab)}
+            refreshTrigger={syncVersion}
+            onSyncCompleted={() => {
+              refreshSyncBadge();
+              setSyncVersion((v) => v + 1);
+            }}
           />
         )}
 
         {currentView === 'MAIN_TABS' && activeTab === 'inspections' && (
-          <InspectionsListScreen onSelectInspection={handleSelectInspection} />
+          <InspectionsListScreen
+            onSelectInspection={handleSelectInspection}
+            refreshTrigger={syncVersion}
+            onReloadFromServer={handleReloadFromAws}
+          />
         )}
 
         {currentView === 'MAIN_TABS' && activeTab === 'schedule' && (
-          <ScheduleScreen onSelectInspection={handleSelectInspection} />
+          <ScheduleScreen
+            onSelectInspection={handleSelectInspection}
+            refreshTrigger={syncVersion}
+          />
         )}
 
         {currentView === 'MAIN_TABS' && activeTab === 'sync' && (
-          <SyncOutboxScreen onSyncCompleted={refreshSyncBadge} />
+          <SyncOutboxScreen
+            refreshTrigger={syncVersion}
+            onSyncCompleted={() => {
+              refreshSyncBadge();
+              setSyncVersion((v) => v + 1);
+            }}
+          />
         )}
 
         {currentView === 'INSPECTION_DETAIL' && selectedInspection && (

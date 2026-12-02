@@ -15,13 +15,17 @@ import { colors } from '../../theme';
 import { Badge } from '../../components/Badge';
 import { OutboxRecord } from '../../types';
 import { getAllOutboxRecords, getSyncStats } from '../../database';
-import { processOutboxQueue, getSyncMetadata, SyncMetadata } from '../../sync';
+import { processOutboxQueue, pullServerData, getSyncMetadata, SyncMetadata } from '../../sync';
 
 interface SyncOutboxScreenProps {
   onSyncCompleted?: () => void;
+  refreshTrigger?: number;
 }
 
-export const SyncOutboxScreen: React.FC<SyncOutboxScreenProps> = ({ onSyncCompleted }) => {
+export const SyncOutboxScreen: React.FC<SyncOutboxScreenProps> = ({
+  onSyncCompleted,
+  refreshTrigger = 0,
+}) => {
   const [records, setRecords] = useState<OutboxRecord[]>([]);
   const [stats, setStats] = useState({ pending: 0, synced: 0, error: 0 });
   const [syncMeta, setSyncMeta] = useState<SyncMetadata>({
@@ -53,6 +57,9 @@ export const SyncOutboxScreen: React.FC<SyncOutboxScreenProps> = ({ onSyncComple
 
   useEffect(() => {
     loadOutboxData();
+  }, [refreshTrigger]);
+
+  useEffect(() => {
     const unsubscribe = NetInfo.addEventListener((state) => {
       setIsOnline(Boolean(state.isConnected));
     });
@@ -92,7 +99,9 @@ export const SyncOutboxScreen: React.FC<SyncOutboxScreenProps> = ({ onSyncComple
 
   const handleRefresh = async () => {
     setRefreshing(true);
+    await pullServerData();
     await loadOutboxData();
+    if (onSyncCompleted) onSyncCompleted();
     setRefreshing(false);
   };
 

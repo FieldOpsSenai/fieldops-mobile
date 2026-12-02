@@ -217,6 +217,8 @@ export async function refreshAccessToken(): Promise<string | null> {
   }
   if (!memoryRefreshToken) return null;
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 7000);
   try {
     const response = await fetch(`${getApiUrl()}/api/v1/auth/refresh`, {
       method: 'POST',
@@ -226,7 +228,9 @@ export async function refreshAccessToken(): Promise<string | null> {
       body: JSON.stringify({
         refreshToken: memoryRefreshToken,
       }),
+      signal: controller.signal,
     });
+    clearTimeout(timeoutId);
 
     if (!response.ok) {
       return null;
@@ -248,6 +252,7 @@ export async function refreshAccessToken(): Promise<string | null> {
     }
     return null;
   } catch {
+    clearTimeout(timeoutId);
     return null;
   }
 }
@@ -360,6 +365,7 @@ export async function fetchServerSyncData(userId?: string): Promise<{
   let locais: any[] = [];
   let modelosPublicados: any[] = [];
   const snapshotsByInspection: Record<string, any[]> = {};
+  let hasServerResponse = false;
 
   // 1. Busca inspeções atribuídas ao técnico autenticado (DTO completo com revisaoAprovada e motivoReprovacao)
   try {
@@ -367,6 +373,7 @@ export async function fetchServerSyncData(userId?: string): Promise<{
       method: 'GET',
     });
     if (minhasRes.ok) {
+      hasServerResponse = true;
       const data = await minhasRes.json();
       if (Array.isArray(data)) {
         inspecoes = data;
@@ -381,6 +388,7 @@ export async function fetchServerSyncData(userId?: string): Promise<{
         { method: 'GET' }
       );
       if (userRes.ok) {
+        hasServerResponse = true;
         const data = await userRes.json();
         if (Array.isArray(data)) {
           inspecoes = data;
@@ -397,6 +405,7 @@ export async function fetchServerSyncData(userId?: string): Promise<{
         { method: 'GET' }
       );
       if (syncRes.ok) {
+        hasServerResponse = true;
         const syncData = await syncRes.json();
         if (Array.isArray(syncData.equipamentos)) {
           equipamentos = syncData.equipamentos;
@@ -412,6 +421,10 @@ export async function fetchServerSyncData(userId?: string): Promise<{
         }
       }
     } catch {}
+  }
+
+  if (!hasServerResponse) {
+    throw new Error('Não foi possível consultar as inspeções no servidor AWS.');
   }
 
   if (equipamentos.length === 0) {

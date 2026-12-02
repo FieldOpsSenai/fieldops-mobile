@@ -17,11 +17,15 @@ import { pullServerData } from '../../sync';
 interface DashboardScreenProps {
   onSelectInspection: (inspection: Inspection) => void;
   onNavigateTab: (tab: 'inspections' | 'schedule' | 'sync') => void;
+  refreshTrigger?: number;
+  onSyncCompleted?: () => void;
 }
 
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   onSelectInspection,
   onNavigateTab,
+  refreshTrigger = 0,
+  onSyncCompleted,
 }) => {
   const [inspections, setInspections] = useState<Inspection[]>([]);
   const [stats, setStats] = useState({
@@ -54,12 +58,13 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [refreshTrigger]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
     await pullServerData();
     await loadData();
+    if (onSyncCompleted) onSyncCompleted();
     setRefreshing(false);
   };
 

@@ -1,10 +1,12 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, SafeAreaView, Platform } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, SafeAreaView, Platform, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../theme';
 
 interface HeaderProps {
   onSyncPress?: () => void;
+  onReloadFromServer?: () => void;
+  isReloading?: boolean;
   syncPendingCount?: number;
   isOnline?: boolean;
   userName?: string;
@@ -13,6 +15,8 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   onSyncPress,
+  onReloadFromServer,
+  isReloading = false,
   syncPendingCount = 0,
   isOnline = true,
   userName = 'Técnico',
@@ -27,9 +31,23 @@ export const Header: React.FC<HeaderProps> = ({
             <Text style={styles.techNameText}>{userName}</Text>
           </View>
           <View style={styles.actionButtons}>
-            <TouchableOpacity style={styles.iconButton} activeOpacity={0.7}>
-              <Ionicons name="notifications-outline" size={22} color={colors.primary} />
-            </TouchableOpacity>
+            {onReloadFromServer && (
+              <TouchableOpacity
+                style={[styles.reloadBtn, isReloading && styles.reloadBtnDisabled]}
+                activeOpacity={0.75}
+                onPress={onReloadFromServer}
+                disabled={isReloading}
+              >
+                {isReloading ? (
+                  <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                  <Ionicons name="cloud-download-outline" size={16} color={colors.primary} />
+                )}
+                <Text style={styles.reloadBtnText}>
+                  {isReloading ? 'Buscando...' : 'Atualizar AWS'}
+                </Text>
+              </TouchableOpacity>
+            )}
             {onLogout && (
               <TouchableOpacity
                 style={styles.iconButton}
@@ -108,7 +126,26 @@ const styles = StyleSheet.create({
   actionButtons: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 8,
+  },
+  reloadBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 16,
+  },
+  reloadBtnDisabled: {
+    opacity: 0.7,
+  },
+  reloadBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.primary,
   },
   iconButton: {
     padding: 6,
