@@ -107,10 +107,11 @@ export default function App() {
           res.errorMessage || 'Não foi possível buscar as entradas da AWS.'
         );
       } else {
-        Alert.alert(
-          'AWS Atualizada',
-          `${res.count} inspeção(ões) carregada(s) do servidor.`
-        );
+        const msg =
+          res.removedCount && res.removedCount > 0
+            ? `${res.count} inspeção(ões) ativa(s) carregada(s) e ${res.removedCount} cancelada(s)/removida(s) excluída(s) do aparelho.`
+            : `${res.count} inspeção(ões) carregada(s) do servidor.`;
+        Alert.alert('AWS Atualizada', msg);
       }
     } finally {
       setIsReloading(false);

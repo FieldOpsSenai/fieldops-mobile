@@ -12,8 +12,8 @@ import {
 
 export const DEFAULT_API_URL =
   Platform.OS === 'web'
-    ? process.env.EXPO_PUBLIC_API_URL_WEB ?? 'http://107.20.83.254:8080'
-    : process.env.EXPO_PUBLIC_API_URL_MOBILE ?? 'http://107.20.83.254:8080';
+    ? process.env.EXPO_PUBLIC_API_URL_WEB ?? 'http://54.209.55.137:8080'
+    : process.env.EXPO_PUBLIC_API_URL_MOBILE ?? 'http://54.209.55.137:8080';
 
 export const API_URL = DEFAULT_API_URL;
 
@@ -505,9 +505,17 @@ export async function fetchServerSyncData(userId?: string): Promise<{
     } catch {}
   }
 
-  // 3. Baixa o snapshot imutável dos itens de checklist de cada inspeção atribuída
+  // 3. Baixa o snapshot imutável dos itens de checklist de cada inspeção ativa atribuída
   for (const insp of inspecoes) {
     if (!insp || insp.id == null) continue;
+    const statusUpper = String(insp.status || '').trim().toUpperCase();
+    if (
+      statusUpper === 'CANCELADA' ||
+      statusUpper === 'CANCELED' ||
+      statusUpper === 'CANCELLED'
+    ) {
+      continue;
+    }
     try {
       const snapRes = await fetchWithAuth(
         `/api/v1/inspecoes/${insp.id}/snapshot`,

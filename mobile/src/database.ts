@@ -757,13 +757,34 @@ function formatServerDate(isoDate?: string | null): string {
   }
 }
 
+function isCanceledServerStatus(serverStatus?: string | null): boolean {
+  const upper = String(serverStatus || '').trim().toUpperCase();
+  return upper === 'CANCELADA' || upper === 'CANCELED' || upper === 'CANCELLED';
+}
+
+async function deleteLocalInspectionCascade(
+  db: SQLite.SQLiteDatabase,
+  inspectionId: string
+): Promise<boolean> {
+  const existing = await db.getAllAsync<{ id: string }>(
+    `SELECT id FROM inspections WHERE id = ? LIMIT 1`,
+    inspectionId
+  );
+  await db.runAsync(`DELETE FROM sync_outbox WHERE entity_id = ?`, inspectionId);
+  await db.runAsync(`DELETE FROM inspection_answers WHERE inspection_id = ?`, inspectionId);
+  await db.runAsync(`DELETE FROM evidence_photos WHERE inspection_id = ?`, inspectionId);
+  await db.runAsync(`DELETE FROM inspection_items WHERE inspection_id = ?`, inspectionId);
+  await db.runAsync(`DELETE FROM inspections WHERE id = ?`, inspectionId);
+  return existing.length > 0;
+}
+
 export async function syncServerDataToLocalDb(payload: {
   inspecoes: any[];
   equipamentos: any[];
   locais: any[];
   modelosPublicados?: any[];
   snapshotsByInspection?: Record<string, any[]>;
-}) {
+}): Promise<{ activeCount: number; removedCount: number }> {
   const db = await getDatabase();
 
   const locaisMap = new Map<number, any>();
@@ -788,11 +809,23 @@ export async function syncServerDataToLocalDb(payload: {
   }
 
   const snapshotsByInspection = payload.snapshotsByInspection || {};
+  const activeServerIds = new Set<string>();
+  let activeCount = 0;
+  let removedCount = 0;
 
   for (const srvInsp of payload.inspecoes || []) {
     if (!srvInsp || srvInsp.id == null) continue;
 
     const idStr = String(srvInsp.id);
+
+    if (isCanceledServerStatus(srvInsp.status)) {
+      const removed = await deleteLocalInspectionCascade(db, idStr);
+      if (removed) removedCount++;
+      continue;
+    }
+
+    activeServerIds.add(idStr);
+    activeCount++;
     const code = `#INSP-${String(srvInsp.id).padStart(4, '0')}`;
     const title =
       srvInsp.descricao || srvInsp.modeloTitulo || `Inspeção #${srvInsp.id}`;
@@ -1003,6 +1036,19 @@ export async function syncServerDataToLocalDb(payload: {
       }
     }
   }
+
+  // Remove inspeções locais já sincronizadas que deixaram de vir como ativas no servidor (excluídas ou reatribuídas na Web)
+  const localSynced = await db.getAllAsync<{ id: string }>(
+    `SELECT id FROM inspections WHERE sync_status != 'PENDING'`
+  );
+  for (const row of localSynced) {
+    if (!activeServerIds.has(row.id)) {
+      const removed = await deleteLocalInspectionCascade(db, row.id);
+      if (removed) removedCount++;
+    }
+  }
+
+  return { activeCount, removedCount };
 }
 
 export async function getSavedApiUrl(): Promise<string | null> {

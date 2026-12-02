@@ -85,6 +85,7 @@ export interface PullSyncResult {
   isOnline: boolean;
   success: boolean;
   count: number;
+  removedCount?: number;
   errorMessage?: string;
 }
 
@@ -105,15 +106,17 @@ export async function pullServerDataDetailed(userId?: string): Promise<PullSyncR
 
   try {
     const serverData = await fetchServerSyncData(userId);
-    await syncServerDataToLocalDb(serverData);
-    await saveSyncMetadata(
-      'SUCCESS',
-      `${serverData.inspecoes.length} inspeção(ões) sincronizada(s) do servidor.`
-    );
+    const { activeCount, removedCount } = await syncServerDataToLocalDb(serverData);
+    const metaMsg =
+      removedCount > 0
+        ? `${activeCount} inspeção(ões) ativa(s) sincronizada(s) e ${removedCount} cancelada(s)/removida(s) excluída(s).`
+        : `${activeCount} inspeção(ões) sincronizada(s) do servidor.`;
+    await saveSyncMetadata('SUCCESS', metaMsg);
     return {
       isOnline: true,
       success: true,
-      count: serverData.inspecoes.length,
+      count: activeCount,
+      removedCount,
     };
   } catch (err: any) {
     const msg = err?.message || 'Servidor indisponível';
