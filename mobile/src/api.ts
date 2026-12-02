@@ -12,8 +12,8 @@ import {
 
 export const DEFAULT_API_URL =
   Platform.OS === 'web'
-    ? process.env.EXPO_PUBLIC_API_URL_WEB ?? 'http://localhost:8080'
-    : process.env.EXPO_PUBLIC_API_URL_MOBILE ?? 'http://34.229.97.191:8080';
+    ? process.env.EXPO_PUBLIC_API_URL_WEB ?? 'http://107.20.83.254:8080'
+    : process.env.EXPO_PUBLIC_API_URL_MOBILE ?? 'http://107.20.83.254:8080';
 
 export const API_URL = DEFAULT_API_URL;
 
@@ -416,7 +416,7 @@ export async function fetchServerSyncData(userId?: string): Promise<{
 
   if (equipamentos.length === 0) {
     try {
-      const eqRes = await fetchWithAuth(`/api/v1/equipamentos`, { method: 'GET' });
+      const eqRes = await fetchWithAuth(`/api/v1/equipamentos/todos`, { method: 'GET' });
       if (eqRes.ok) {
         const eqData = await eqRes.json();
         if (Array.isArray(eqData)) equipamentos = eqData;
@@ -427,11 +427,21 @@ export async function fetchServerSyncData(userId?: string): Promise<{
 
   if (locais.length === 0) {
     try {
-      const locRes = await fetchWithAuth(`/api/v1/locais`, { method: 'GET' });
+      const locRes = await fetchWithAuth(`/api/v1/locais/todos`, { method: 'GET' });
       if (locRes.ok) {
         const locData = await locRes.json();
         if (Array.isArray(locData)) locais = locData;
         else if (Array.isArray(locData?.content)) locais = locData.content;
+      }
+    } catch {}
+  }
+
+  if (modelosPublicados.length === 0) {
+    try {
+      const modRes = await fetchWithAuth(`/api/modelos-inspecao/publicados`, { method: 'GET' });
+      if (modRes.ok) {
+        const modData = await modRes.json();
+        if (Array.isArray(modData)) modelosPublicados = modData;
       }
     } catch {}
   }
