@@ -163,6 +163,16 @@ export async function initDatabase() {
       DELETE FROM sync_outbox WHERE entity_id IN ('insp-8822b-uuid', 'insp-8821a-uuid', 'insp-8825d-uuid') OR payload_json LIKE '%insp-882%';
     `);
   } catch {}
+
+  // Remove inspeções canceladas (FAILED) e concluídas/aprovadas já sincronizadas existentes no banco local
+  try {
+    const staleRows = await db.getAllAsync<{ id: string }>(
+      `SELECT id FROM inspections WHERE status = 'FAILED' OR (status IN ('COMPLETED', 'APPROVED') AND sync_status != 'PENDING')`
+    );
+    for (const row of staleRows) {
+      await deleteLocalInspectionCascade(db, row.id);
+    }
+  } catch {}
 }
 
 // -------------------------------------------------------------
@@ -762,6 +772,24 @@ function isCanceledServerStatus(serverStatus?: string | null): boolean {
   return upper === 'CANCELADA' || upper === 'CANCELED' || upper === 'CANCELLED';
 }
 
+function isCompletedServerStatus(
+  serverStatus?: string | null,
+  revisaoAprovada?: boolean | null
+): boolean {
+  if (revisaoAprovada === false) return false;
+  if (revisaoAprovada === true) return true;
+  const upper = String(serverStatus || '').trim().toUpperCase();
+  return (
+    upper === 'CONCLUIDA' ||
+    upper === 'COMPLETED' ||
+    upper === 'SUBMITTED' ||
+    upper === 'UNDER_REVIEW' ||
+    upper === 'EM_REVISAO' ||
+    upper === 'APROVADA' ||
+    upper === 'APPROVED'
+  );
+}
+
 async function deleteLocalInspectionCascade(
   db: SQLite.SQLiteDatabase,
   inspectionId: string
@@ -822,6 +850,18 @@ export async function syncServerDataToLocalDb(payload: {
       const removed = await deleteLocalInspectionCascade(db, idStr);
       if (removed) removedCount++;
       continue;
+    }
+
+    if (isCompletedServerStatus(srvInsp.status, srvInsp.revisaoAprovada)) {
+      const localPending = await db.getAllAsync<{ sync_status: string }>(
+        `SELECT sync_status FROM inspections WHERE id = ? LIMIT 1`,
+        idStr
+      );
+      if (localPending[0]?.sync_status !== 'PENDING') {
+        const removed = await deleteLocalInspectionCascade(db, idStr);
+        if (removed) removedCount++;
+        continue;
+      }
     }
 
     activeServerIds.add(idStr);

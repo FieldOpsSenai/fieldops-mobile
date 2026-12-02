@@ -109,7 +109,7 @@ export default function App() {
       } else {
         const msg =
           res.removedCount && res.removedCount > 0
-            ? `${res.count} inspeção(ões) ativa(s) carregada(s) e ${res.removedCount} cancelada(s)/removida(s) excluída(s) do aparelho.`
+            ? `${res.count} inspeção(ões) ativa(s) carregada(s) e ${res.removedCount} concluída(s)/cancelada(s) removida(s) do aparelho.`
             : `${res.count} inspeção(ões) carregada(s) do servidor.`;
         Alert.alert('AWS Atualizada', msg);
       }

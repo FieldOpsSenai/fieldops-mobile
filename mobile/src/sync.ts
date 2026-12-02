@@ -109,7 +109,7 @@ export async function pullServerDataDetailed(userId?: string): Promise<PullSyncR
     const { activeCount, removedCount } = await syncServerDataToLocalDb(serverData);
     const metaMsg =
       removedCount > 0
-        ? `${activeCount} inspeção(ões) ativa(s) sincronizada(s) e ${removedCount} cancelada(s)/removida(s) excluída(s).`
+        ? `${activeCount} inspeção(ões) ativa(s) sincronizada(s) e ${removedCount} concluída(s)/cancelada(s) removida(s).`
         : `${activeCount} inspeção(ões) sincronizada(s) do servidor.`;
     await saveSyncMetadata('SUCCESS', metaMsg);
     return {

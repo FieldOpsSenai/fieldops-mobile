@@ -509,11 +509,21 @@ export async function fetchServerSyncData(userId?: string): Promise<{
   for (const insp of inspecoes) {
     if (!insp || insp.id == null) continue;
     const statusUpper = String(insp.status || '').trim().toUpperCase();
-    if (
+    const isCanceled =
       statusUpper === 'CANCELADA' ||
       statusUpper === 'CANCELED' ||
-      statusUpper === 'CANCELLED'
-    ) {
+      statusUpper === 'CANCELLED';
+    const isCompleted =
+      insp.revisaoAprovada !== false &&
+      (insp.revisaoAprovada === true ||
+        statusUpper === 'CONCLUIDA' ||
+        statusUpper === 'COMPLETED' ||
+        statusUpper === 'SUBMITTED' ||
+        statusUpper === 'UNDER_REVIEW' ||
+        statusUpper === 'EM_REVISAO' ||
+        statusUpper === 'APROVADA' ||
+        statusUpper === 'APPROVED');
+    if (isCanceled || isCompleted) {
       continue;
     }
     try {
