@@ -423,6 +423,52 @@ export async function fetchServerSyncData(userId?: string): Promise<{
     } catch {}
   }
 
+  // 3. Fallback para ADMINISTRADOR/SUPERVISOR: se não há inspeções atribuídas ao próprio usuário,
+  // agrega as inspeções dos técnicos cadastrados via /api/v1/usuarios -> /api/v1/inspecoes/usuario/{id}
+  const roleUpper = String(memoryUser?.role || '').toUpperCase();
+  if (
+    inspecoes.length === 0 &&
+    (roleUpper === 'ADMINISTRADOR' || roleUpper === 'ADMIN' || roleUpper === 'SUPERVISOR')
+  ) {
+    try {
+      const usersRes = await fetchWithAuth(`/api/v1/usuarios`, { method: 'GET' });
+      if (usersRes.ok) {
+        hasServerResponse = true;
+        const usersData = await usersRes.json();
+        const userList = Array.isArray(usersData)
+          ? usersData
+          : Array.isArray(usersData?.content)
+          ? usersData.content
+          : [];
+        const seenIds = new Set<string>();
+        const aggregated: any[] = [];
+        for (const u of userList) {
+          if (!u || u.id == null) continue;
+          const uid = String(u.id);
+          if (uid === effectiveUserId) continue;
+          try {
+            const uInspRes = await fetchWithAuth(
+              `/api/v1/inspecoes/usuario/${uid}`,
+              { method: 'GET' }
+            );
+            if (uInspRes.ok) {
+              const uInspData = await uInspRes.json();
+              if (Array.isArray(uInspData)) {
+                for (const item of uInspData) {
+                  if (item && item.id != null && !seenIds.has(String(item.id))) {
+                    seenIds.add(String(item.id));
+                    aggregated.push(item);
+                  }
+                }
+              }
+            }
+          } catch {}
+        }
+        inspecoes = aggregated;
+      }
+    } catch {}
+  }
+
   if (!hasServerResponse) {
     throw new Error('Não foi possível consultar as inspeções no servidor AWS.');
   }
