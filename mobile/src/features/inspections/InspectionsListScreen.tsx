@@ -17,10 +17,14 @@ import { pullServerData } from '../../sync';
 
 interface InspectionsListScreenProps {
   onSelectInspection: (inspection: Inspection) => void;
+  refreshTrigger?: number;
+  onReloadFromServer?: () => void;
 }
 
 export const InspectionsListScreen: React.FC<InspectionsListScreenProps> = ({
   onSelectInspection,
+  refreshTrigger = 0,
+  onReloadFromServer,
 }) => {
   const [inspections, setInspections] = useState<Inspection[]>([]);
   const [search, setSearch] = useState('');
@@ -45,7 +49,7 @@ export const InspectionsListScreen: React.FC<InspectionsListScreenProps> = ({
 
   useEffect(() => {
     fetchInspections();
-  }, [search, activeFilter, priorityFilter, effectiveDateFilter]);
+  }, [search, activeFilter, priorityFilter, effectiveDateFilter, refreshTrigger]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -220,8 +224,18 @@ export const InspectionsListScreen: React.FC<InspectionsListScreenProps> = ({
             <Ionicons name="search-outline" size={48} color={colors.textMuted} />
             <Text style={styles.emptyTitle}>Nenhuma inspeção encontrada</Text>
             <Text style={styles.emptySubtitle}>
-              Tente ajustar os filtros de busca ou verifique a fila de sincronização.
+              Tente ajustar os filtros de busca ou recarregue as entradas da AWS.
             </Text>
+            {onReloadFromServer && (
+              <TouchableOpacity
+                style={styles.emptyReloadBtn}
+                onPress={onReloadFromServer}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="cloud-download-outline" size={16} color="#FFFFFF" />
+                <Text style={styles.emptyReloadBtnText}>Recarregar da AWS</Text>
+              </TouchableOpacity>
+            )}
           </View>
         }
         renderItem={({ item }) => (
@@ -476,6 +490,21 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 18,
+  },
+  emptyReloadBtn: {
+    marginTop: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.primary,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 8,
+  },
+  emptyReloadBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
 });
 
