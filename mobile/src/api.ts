@@ -13,8 +13,8 @@ import {
 
 export const DEFAULT_API_URL =
   Platform.OS === 'web'
-    ? process.env.EXPO_PUBLIC_API_URL_WEB ?? 'http://54.209.55.137:8080'
-    : process.env.EXPO_PUBLIC_API_URL_MOBILE ?? 'http://54.209.55.137:8080';
+    ? process.env.EXPO_PUBLIC_API_URL_WEB ?? 'http://3.85.167.158:8080'
+    : process.env.EXPO_PUBLIC_API_URL_MOBILE ?? 'http://3.85.167.158:8080';
 
 export const API_URL = DEFAULT_API_URL;
 

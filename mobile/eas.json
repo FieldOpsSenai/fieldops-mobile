@@ -10,7 +10,7 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL_MOBILE": "http://54.209.55.137:8080"
+        "EXPO_PUBLIC_API_URL_MOBILE": "http://3.85.167.158:8080"
       }
     },
     "production": {
@@ -18,7 +18,7 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL_MOBILE": "http://54.209.55.137:8080"
+        "EXPO_PUBLIC_API_URL_MOBILE": "http://3.85.167.158:8080"
       }
     }
   }
