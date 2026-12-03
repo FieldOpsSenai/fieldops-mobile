@@ -1,5 +1,6 @@
 import * as SQLite from 'expo-sqlite';
 import * as Crypto from 'expo-crypto';
+import { matchSnapshotItem } from './snapshot';
 import {
   Inspection,
   InspectionItem,
@@ -11,6 +12,7 @@ import {
   CriticalityLevel,
   PriorityLevel,
   User,
+  InspectionSnapshotItem,
 } from './types';
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
@@ -147,11 +149,16 @@ export async function initDatabase() {
     await db.execAsync(`ALTER TABLE inspections ADD COLUMN rejection_reason TEXT;`);
   } catch {}
 
-  try {
-    await db.execAsync(
-      `ALTER TABLE inspection_items ADD COLUMN evidence_required INTEGER NOT NULL DEFAULT 0;`
-    );
-  } catch {}
+  const itemColumns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(inspection_items)');
+  for (const [name, definition] of [
+    ['snapshot_item_id', 'INTEGER'],
+    ['item_original_id', 'INTEGER'],
+    ['evidence_required', 'INTEGER NOT NULL DEFAULT 0'],
+  ]) {
+    if (!itemColumns.some((column) => column.name === name)) {
+      await db.execAsync(`ALTER TABLE inspection_items ADD COLUMN ${name} ${definition}`);
+    }
+  }
 
   // Remove quaisquer dados fictícios de versões anteriores caso o app tenha sido atualizado por cima
   try {
@@ -567,6 +574,12 @@ export async function updateOutboxStatus(
     now,
     id
   );
+
+  await db.runAsync(
+    `UPDATE evidence_photos SET sync_status = ? WHERE id = (
+      SELECT entity_id FROM sync_outbox WHERE id = ? AND event_type = 'ATTACH_EVIDENCE'
+    )`, status === 'SYNCING' ? 'PENDING' : status, id
+  );
 }
 
 export interface OutboxInspectionSummary {
@@ -798,13 +811,65 @@ export async function getAnswersForInspection(
 export async function markInspectionSynced(inspectionId: string) {
   const db = await getDatabase();
   await db.runAsync(
-    `UPDATE inspections SET sync_status = 'SYNCED' WHERE id = ?`,
+    `UPDATE inspections SET sync_status = CASE WHEN EXISTS (
+      SELECT 1 FROM sync_outbox WHERE status != 'SYNCED'
+        AND json_extract(payload_json, '$.inspectionId') = ?
+    ) THEN 'PENDING' ELSE 'SYNCED' END WHERE id = ?`,
+    inspectionId,
     inspectionId
   );
-  await db.runAsync(
-    `UPDATE evidence_photos SET sync_status = 'SYNCED' WHERE inspection_id = ?`,
-    inspectionId
+}
+
+export async function hasPendingEvidence(inspectionId: string): Promise<boolean> {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<{ count: number }>(
+    `SELECT count(*) as count FROM sync_outbox
+     WHERE event_type = 'ATTACH_EVIDENCE' AND status != 'SYNCED'
+       AND json_extract(payload_json, '$.inspectionId') = ?`, inspectionId
   );
+  return (rows[0]?.count ?? 0) > 0;
+}
+
+export async function getInspectionItem(inspectionId: string, itemId: string) {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<InspectionItem>(
+    'SELECT * FROM inspection_items WHERE inspection_id = ? AND id = ?', inspectionId, itemId
+  );
+  return rows[0];
+}
+
+export async function saveInspectionSnapshot(inspectionId: string, snapshot: InspectionSnapshotItem[]) {
+  const db = await getDatabase();
+  await db.withTransactionAsync(async () => {
+    const existing = await db.getAllAsync<InspectionItem>(
+      'SELECT * FROM inspection_items WHERE inspection_id = ?', inspectionId
+    );
+    for (const entry of snapshot) {
+      const local = existing.find((item) => matchSnapshotItem(item, snapshot)?.id === entry.id);
+      await db.runAsync(
+        `INSERT INTO inspection_items (
+          id, inspection_id, section_name, title, description, response_type,
+          options_json, required, order_index, snapshot_item_id, item_original_id, evidence_required
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          section_name = excluded.section_name, title = excluded.title,
+          response_type = excluded.response_type, required = excluded.required,
+          order_index = excluded.order_index, snapshot_item_id = excluded.snapshot_item_id,
+          item_original_id = excluded.item_original_id, evidence_required = excluded.evidence_required`,
+        local?.id ?? `${inspectionId}-snapshot-${entry.id}`, inspectionId,
+        entry.secaoTitulo || 'Checklist', entry.itemDescricao,
+        entry.critico ? 'Item crítico de segurança operacional.' : null,
+        mapServerResponseTypeToLocal(entry.tipoResposta), entry.obrigatorio ? 1 : 0,
+        entry.ordem ?? 0, entry.id, entry.itemOriginalId, entry.evidenciaObrigatoria ? 1 : 0
+      );
+    }
+    // Preserva respostas e fotos antigas. Remove apenas itens sem trabalho local e sem vínculo.
+    await db.runAsync(
+      `DELETE FROM inspection_items WHERE inspection_id = ? AND snapshot_item_id IS NULL
+       AND NOT EXISTS (SELECT 1 FROM inspection_answers WHERE item_id = inspection_items.id)
+       AND NOT EXISTS (SELECT 1 FROM evidence_photos WHERE item_id = inspection_items.id)`, inspectionId
+    );
+  });
 }
 
 function mapServerStatusToLocal(
@@ -932,6 +997,12 @@ async function deleteLocalInspectionCascade(
   db: SQLite.SQLiteDatabase,
   inspectionId: string
 ): Promise<boolean> {
+  const pending = await db.getAllAsync<{ id: string }>(
+    `SELECT id FROM sync_outbox WHERE status != 'SYNCED'
+     AND (entity_id = ? OR json_extract(payload_json, '$.inspectionId') = ?) LIMIT 1`,
+    inspectionId, inspectionId
+  );
+  if (pending.length) return false;
   const existing = await db.getAllAsync<{ id: string }>(
     `SELECT id FROM inspections WHERE id = ? LIMIT 1`,
     inspectionId
@@ -959,7 +1030,7 @@ export async function syncServerDataToLocalDb(payload: {
   equipamentos: any[];
   locais: any[];
   modelosPublicados?: any[];
-  snapshotsByInspection?: Record<string, any[]>;
+  snapshotsByInspection?: Record<string, InspectionSnapshotItem[]>;
 }): Promise<{ activeCount: number; removedCount: number }> {
   const db = await getDatabase();
 
@@ -974,13 +1045,6 @@ export async function syncServerDataToLocalDb(payload: {
   for (const eq of payload.equipamentos || []) {
     if (eq && eq.id != null) {
       equipamentosMap.set(Number(eq.id), eq);
-    }
-  }
-
-  const modelosMap = new Map<number, any>();
-  for (const mod of payload.modelosPublicados || []) {
-    if (mod && mod.id != null) {
-      modelosMap.set(Number(mod.id), mod);
     }
   }
 
@@ -1129,100 +1193,9 @@ export async function syncServerDataToLocalDb(payload: {
       );
     }
 
-    const snapItems = snapshotsByInspection[idStr] || [];
-
-    if (snapItems.length > 0) {
-      // Se havia itens antigos fora do padrão -snap- e nenhuma resposta local pendente, substitui pelos itens reais do snapshot
-      if (!existing || existing.sync_status !== 'PENDING') {
-        const legacyCount = await db.getAllAsync<{ count: number }>(
-          `SELECT count(*) as count FROM inspection_items WHERE inspection_id = ? AND id NOT LIKE '%-snap-%'`,
-          idStr
-        );
-        if (legacyCount[0] && legacyCount[0].count > 0) {
-          await db.runAsync(
-            `DELETE FROM inspection_items WHERE inspection_id = ? AND id NOT LIKE '%-snap-%'`,
-            idStr
-          );
-        }
-      }
-
-      let orderCounter = 1;
-      for (const snap of snapItems) {
-        if (!snap || snap.id == null) continue;
-        const localItemId = `${idStr}-snap-${snap.id}`;
-        const descParts: string[] = [];
-        if (snap.critico) descParts.push('Item crítico.');
-        if (snap.evidenciaObrigatoria) {
-          descParts.push('Evidência fotográfica obrigatória.');
-        }
-
-        await db.runAsync(
-          `INSERT INTO inspection_items (
-            id, inspection_id, section_name, title, description,
-            response_type, options_json, required, evidence_required, order_index
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            section_name = excluded.section_name,
-            title = excluded.title,
-            description = excluded.description,
-            response_type = excluded.response_type,
-            required = excluded.required,
-            evidence_required = excluded.evidence_required,
-            order_index = excluded.order_index`,
-          localItemId,
-          idStr,
-          snap.secaoTitulo || 'Checklist',
-          snap.itemDescricao || 'Item de Verificação',
-          descParts.length > 0 ? descParts.join(' ') : null,
-          mapServerResponseTypeToLocal(snap.tipoResposta),
-          null,
-          snap.obrigatorio === false ? 0 : 1,
-          snap.evidenciaObrigatoria === true ? 1 : 0,
-          snap.ordem ?? orderCounter++
-        );
-      }
-    } else {
-      // Caso o endpoint de snapshot esteja vazio, tenta o modelo vinculado real da inspeção
-      const existingItems = await db.getAllAsync<{ count: number }>(
-        `SELECT count(*) as count FROM inspection_items WHERE inspection_id = ?`,
-        idStr
-      );
-      const modeloIdNum = Number(
-        srvInsp.modeloId ?? srvInsp.modeloInspecao?.id ?? 0
-      );
-      const modelo = modelosMap.get(modeloIdNum) || srvInsp.modeloInspecao;
-
-      if (
-        (!existingItems[0] || existingItems[0].count === 0) &&
-        modelo &&
-        Array.isArray(modelo.secoes)
-      ) {
-        let orderCounter = 1;
-        for (const secao of modelo.secoes) {
-          const sectionTitle = secao.titulo || `Seção ${secao.ordem || 1}`;
-          for (const item of secao.itens || []) {
-            const localItemId =
-              item.id != null ? `${idStr}-item-${item.id}` : Crypto.randomUUID();
-            await db.runAsync(
-              `INSERT OR IGNORE INTO inspection_items (
-                id, inspection_id, section_name, title, description,
-                response_type, options_json, required, evidence_required, order_index
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              localItemId,
-              idStr,
-              sectionTitle,
-              item.descricao || 'Item de Verificação',
-              item.critico ? 'Item crítico.' : null,
-              mapServerResponseTypeToLocal(item.tipoResposta),
-              null,
-              item.obrigatorio === false ? 0 : 1,
-              item.evidenciaObrigatoria === true ? 1 : 0,
-              item.ordem ?? orderCounter++
-            );
-          }
-        }
-      }
-    }
+    // O checklist pertence ao snapshot desta inspeção, nunca ao primeiro modelo publicado.
+    const snapshot = snapshotsByInspection[idStr];
+    if (snapshot) await saveInspectionSnapshot(idStr, snapshot);
   }
 
   // Remove inspeções locais já sincronizadas que deixaram de vir como ativas no servidor (excluídas ou reatribuídas na Web)

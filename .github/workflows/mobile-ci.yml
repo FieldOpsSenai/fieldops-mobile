@@ -49,6 +49,10 @@ jobs:
         working-directory: mobile
         run: npx tsc --noEmit
 
+      - name: Test evidence synchronization
+        working-directory: mobile
+        run: npm test
+
       - name: Export Android bundle
         working-directory: mobile
         run: npx expo export --platform android

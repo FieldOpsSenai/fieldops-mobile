@@ -70,6 +70,20 @@ export interface InspectionItem {
   required: number; // 1 or 0
   evidence_required?: number; // 1 or 0
   order_index: number;
+  snapshot_item_id?: number | null;
+  item_original_id?: number | null;
+}
+
+export interface InspectionSnapshotItem {
+  id: number;
+  itemOriginalId: number;
+  secaoTitulo: string;
+  itemDescricao: string;
+  tipoResposta: string;
+  ordem: number;
+  obrigatorio: boolean;
+  critico: boolean;
+  evidenciaObrigatoria: boolean;
 }
 
 export interface InspectionAnswer {

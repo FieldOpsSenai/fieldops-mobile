@@ -75,6 +75,7 @@ export const SummaryCompleteScreen: React.FC<SummaryCompleteScreenProps> = ({
   const isReadOnly =
     inspection.status === 'COMPLETED' || inspection.status === 'APPROVED';
   const hasPendingRules =
+    items.length === 0 ||
     missingRequired.length > 0 ||
     missingNonConformObs.length > 0 ||
     missingCriticalEvidence.length > 0;
@@ -98,6 +99,10 @@ export const SummaryCompleteScreen: React.FC<SummaryCompleteScreenProps> = ({
   };
 
   const handleComplete = async () => {
+    if (items.length === 0) {
+      Alert.alert('Checklist indisponível', 'Sincronize os itens desta inspeção antes de concluir.');
+      return;
+    }
     if (isReadOnly) {
       Alert.alert(
         'Vistoria Já Concluída',
@@ -128,7 +133,7 @@ export const SummaryCompleteScreen: React.FC<SummaryCompleteScreenProps> = ({
       const pendingEvNames = missingCriticalEvidence.map((i) => `• ${i.title}`).join('\n');
       Alert.alert(
         'Evidência Obrigatória (RN-039 / RN-055)',
-        `Não conformidades de criticidade Alta/Crítica exigem ao menos uma fotografia:\n\n${pendingEvNames}`
+        `Estes itens exigem ao menos uma fotografia:\n\n${pendingEvNames}`
       );
       return;
     }
@@ -207,6 +212,9 @@ export const SummaryCompleteScreen: React.FC<SummaryCompleteScreenProps> = ({
             <Ionicons name="alert-circle" size={24} color={colors.danger} />
             <View style={{ flex: 1 }}>
               <Text style={styles.warningTitle}>Atenção: Pendências para Conclusão</Text>
+              {items.length === 0 && (
+                <Text style={styles.warningDesc}>Sincronize esta inspeção para carregar o checklist.</Text>
+              )}
               {missingRequired.length > 0 && (
                 <Text style={styles.warningDesc}>
                   • {missingRequired.length} item(ns) obrigatório(s) sem resposta:{' '}
@@ -220,7 +228,7 @@ export const SummaryCompleteScreen: React.FC<SummaryCompleteScreenProps> = ({
               )}
               {missingCriticalEvidence.length > 0 && (
                 <Text style={styles.warningDesc}>
-                  • {missingCriticalEvidence.length} não conformidade(s) Alta/Crítica sem foto de evidência (RN-055).
+                  • {missingCriticalEvidence.length} item(ns) com evidência obrigatória sem foto.
                 </Text>
               )}
             </View>

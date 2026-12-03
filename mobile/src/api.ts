@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import { File } from 'expo-file-system';
-import { CriticalityLevel, OutboxRecord, User } from './types';
+import { CriticalityLevel, OutboxRecord, User, InspectionSnapshotItem } from './types';
+import { matchSnapshotItem, validateSnapshot } from './snapshot';
 import {
   getAuthSession,
   saveAuthSession,
@@ -9,6 +10,9 @@ import {
   getAnswersForInspection,
   getSavedApiUrl,
   saveCustomApiUrl,
+  getInspectionItem,
+  saveInspectionSnapshot,
+  hasPendingEvidence,
 } from './database';
 
 export const DEFAULT_API_URL =
@@ -376,7 +380,7 @@ export async function fetchServerSyncData(userId?: string): Promise<{
   equipamentos: any[];
   locais: any[];
   modelosPublicados: any[];
-  snapshotsByInspection: Record<string, any[]>;
+  snapshotsByInspection: Record<string, InspectionSnapshotItem[]>;
 }> {
   await ensureAuthenticatedSession();
   const effectiveUserId = userId || memoryUser?.id || '';
@@ -385,7 +389,7 @@ export async function fetchServerSyncData(userId?: string): Promise<{
   let equipamentos: any[] = [];
   let locais: any[] = [];
   let modelosPublicados: any[] = [];
-  const snapshotsByInspection: Record<string, any[]> = {};
+  const snapshotsByInspection: Record<string, InspectionSnapshotItem[]> = {};
   let hasServerResponse = false;
 
   // 1. Busca inspeções atribuídas ao técnico autenticado (DTO completo com revisaoAprovada e motivoReprovacao)
@@ -555,7 +559,7 @@ export async function fetchServerSyncData(userId?: string): Promise<{
       if (snapRes.ok) {
         const snapData = await snapRes.json();
         if (Array.isArray(snapData)) {
-          snapshotsByInspection[String(insp.id)] = snapData;
+          snapshotsByInspection[String(insp.id)] = validateSnapshot(snapData);
         }
       }
     } catch {}
@@ -578,12 +582,6 @@ function parseServerInspectionId(localInspectionId: string): number {
   return Number(trimmed);
 }
 
-function extractSnapshotItemId(localItemId?: string | null): number | null {
-  if (!localItemId) return null;
-  const match = String(localItemId).match(/(\d+)$/);
-  return match ? Number(match[1]) : null;
-}
-
 function mapCriticalityToApi(
   level?: CriticalityLevel | null
 ): 'BAIXA' | 'MEDIA' | 'ALTA' | 'CRITICA' {
@@ -600,9 +598,24 @@ function mapCriticalityToApi(
   }
 }
 
-/**
- * Envia um evento da fila Outbox para os endpoints reais do `fieldops-api`.
- */
+async function fetchInspectionSnapshot(inspectionId: number): Promise<InspectionSnapshotItem[]> {
+  const response = await fetchWithAuth(`/api/v1/inspecoes/${inspectionId}/snapshot`);
+  if (!response.ok) throw new Error('Não foi possível consultar os itens desta inspeção. Tente sincronizar novamente.');
+  return validateSnapshot(await response.json());
+}
+
+async function resolveSnapshotItemId(
+  inspectionId: string, itemId: string, snapshot: InspectionSnapshotItem[]
+): Promise<number> {
+  const item = await getInspectionItem(inspectionId, itemId);
+  const match = item && matchSnapshotItem(item, snapshot);
+  if (!match) {
+    throw new Error('O item local não corresponde ao checklist desta inspeção. Os dados foram mantidos para correção.');
+  }
+  return match.id;
+}
+
+/** Envia um evento preservando falhas na fila para nova tentativa. */
 export async function sendOutboxEvent(
   record: OutboxRecord
 ): Promise<{ success: boolean; data?: any }> {
@@ -685,11 +698,8 @@ export async function sendOutboxEvent(
     if (record.event_type === 'SAVE_ANSWER') {
       const localInspId = payload.inspectionId || record.entity_id;
       const serverInspId = parseServerInspectionId(localInspId);
-      const snapshotItemId = extractSnapshotItemId(payload.itemId);
-
-      if (snapshotItemId == null) {
-        throw new Error('Item do checklist sem identificador de snapshot válido.');
-      }
+      const snapshot = await fetchInspectionSnapshot(serverInspId);
+      const snapshotItemId = await resolveSnapshotItemId(localInspId, payload.itemId, snapshot);
 
       const saveRes = await fetchWithAuth(
         `/api/v1/inspecoes/${serverInspId}/respostas`,
@@ -704,12 +714,23 @@ export async function sendOutboxEvent(
         }
       );
 
-      // Se a inspeção já tiver sido concluída numa tentativa anterior, ignora conflito de estado
-      if (!saveRes.ok && saveRes.status !== 400 && saveRes.status !== 409) {
-        throw new Error('Não foi possível sincronizar a resposta com o servidor.');
+      let savedAnswer = saveRes.ok ? await saveRes.json().catch(() => null) : null;
+      if (!saveRes.ok) {
+        // Uma retentativa pode encontrar a inspeção já concluída. Confirma os dados
+        // gravados antes de considerar esse evento entregue.
+        if (saveRes.status === 400 || saveRes.status === 409) {
+          const currentRes = await fetchWithAuth(`/api/v1/inspecoes/${serverInspId}`, { method: 'GET' });
+          const current = currentRes.ok ? await currentRes.json() : null;
+          if (current?.status === 'CONCLUIDA' && current.revisaoAprovada !== false) {
+            const answersRes = await fetchWithAuth(`/api/v1/inspecoes/${serverInspId}/respostas`, { method: 'GET' });
+            const answers = answersRes.ok ? await answersRes.json() : null;
+            if (Array.isArray(answers)) savedAnswer = answers.find((answer) =>
+              answer.snapshotItemId === snapshotItemId && answer.valor === String(payload.value ?? '') &&
+              (answer.observacao || null) === (payload.observation ? String(payload.observation) : null));
+          }
+        }
+        if (!savedAnswer) throw new Error(`Não foi possível sincronizar a resposta (HTTP ${saveRes.status}). O envio permanece na fila.`);
       }
-
-      const savedAnswer = await saveRes.json().catch(() => null);
 
       if (payload.isNonConform) {
         try {
@@ -750,41 +771,36 @@ export async function sendOutboxEvent(
     if (record.event_type === 'ATTACH_EVIDENCE') {
       const localInspId = payload.inspectionId || record.entity_id;
       const serverInspId = parseServerInspectionId(localInspId);
-      const snapshotItemId = extractSnapshotItemId(payload.itemId);
       const fileUri: string = payload.fileUri || '';
+      if (!fileUri) throw new Error('A foto local não foi encontrada. Capture a evidência novamente.');
+      const snapshot = await fetchInspectionSnapshot(serverInspId);
+      const snapshotItemId = payload.itemId
+        ? await resolveSnapshotItemId(localInspId, payload.itemId, snapshot)
+        : null;
+      await saveInspectionSnapshot(localInspId, snapshot);
 
-      if (!fileUri) {
-        throw new Error('Caminho do arquivo de foto ausente.');
-      }
-
-      // Em retentativas (attempts > 1), evita duplicar a foto caso o upload anterior já tenha sido gravado
-      if (record.attempts > 1 && snapshotItemId != null) {
-        try {
-          const existingRes = await fetchWithAuth(
-            `/api/v1/inspecoes/${serverInspId}/fotos/itens/${snapshotItemId}`,
-            { method: 'GET' }
-          );
-          if (existingRes.ok) {
-            const existingPhotos = await existingRes.json();
-            if (Array.isArray(existingPhotos) && existingPhotos.length > 0) {
-              return { success: true, data: existingPhotos[0] };
-            }
-          }
-        } catch {}
-      }
-
-      const formData = new FormData();
       const filename = `evidencia_${record.entity_id}.jpg`;
 
+      const formData = new FormData();
+      if (snapshotItemId != null) formData.append('snapshotItemId', String(snapshotItemId));
+
       if (Platform.OS === 'web' || fileUri.startsWith('data:')) {
-        const blobRes = await fetch(fileUri);
-        const blob = await blobRes.blob();
-        formData.append('arquivo', blob, filename);
+        try {
+          const blobRes = await fetch(fileUri);
+          if (!blobRes.ok) throw new Error('Foto local indisponível');
+          const blob = await blobRes.blob();
+          if (!blob.size || !blob.type.startsWith('image/')) throw new Error('Foto inválida');
+          if (blob.size > 10 * 1024 * 1024) throw new Error('A foto excede 10 MB. Capture uma nova foto.');
+          formData.append('arquivo', blob, filename);
+        } catch (error) {
+          throw new Error(`Não foi possível ler a foto local. ${error instanceof Error ? error.message : 'Capture a evidência novamente.'}`);
+        }
       } else {
         const localFile = new File(fileUri);
         if (!localFile.exists) {
           throw new Error('Arquivo da foto não encontrado no dispositivo.');
         }
+        if (localFile.size > 10 * 1024 * 1024) throw new Error('A foto excede 10 MB. Capture uma nova foto.');
         // No Expo SDK 58 (expo/fetch convertFormData), partes de arquivo precisam expor bytes() ou Blob
         formData.append(
           'arquivo',
@@ -796,30 +812,19 @@ export async function sendOutboxEvent(
         );
       }
 
-      if (snapshotItemId != null) {
-        formData.append('snapshotItemId', String(snapshotItemId));
-      }
-
-      const query =
-        snapshotItemId != null ? `?snapshotItemId=${snapshotItemId}` : '';
-      const response = await fetchWithAuth(
-        `/api/v1/inspecoes/${serverInspId}/fotos${query}`,
-        {
-          method: 'POST',
-          body: formData,
-        },
-        60000
-      );
+      const response = await fetchWithAuth(`/api/v1/inspecoes/${serverInspId}/fotos`, {
+        method: 'POST',
+        body: formData,
+      }, 60_000).catch((error) => {
+        if (error.name === 'AbortError') {
+          throw new Error('O envio da foto excedeu 60 segundos. A foto permanece na fila para nova tentativa.');
+        }
+        throw error;
+      });
 
       if (!response.ok) {
-        if (response.status === 404) {
-          return { success: true, data: { skipped: true, reason: 'not_found' } };
-        }
-        const errBody = await response.json().catch(() => null);
-        const serverMsg = errBody?.mensagem || errBody?.message;
-        throw new Error(
-          serverMsg || 'Não foi possível enviar a foto de evidência para o servidor.'
-        );
+        if (response.status === 413) throw new Error('A foto excede o limite de upload do servidor. Reduza a foto e tente novamente.');
+        throw new Error(`Não foi possível enviar a foto de evidência (HTTP ${response.status}). O envio permanece na fila.`);
       }
 
       const data = await response.json().catch(() => ({}));
@@ -829,23 +834,45 @@ export async function sendOutboxEvent(
     // 4. CONCLUSÃO DE INSPEÇÃO -> Upsert respostas + POST /concluir + POST /sincronizacao/sincronizar (idempotente)
     if (record.event_type === 'COMPLETE_INSPECTION') {
       const localInspId = payload.inspectionId || record.entity_id;
+      if (await hasPendingEvidence(localInspId)) {
+        throw new Error('A conclusão aguarda o envio das fotos de evidência. Tente sincronizar novamente.');
+      }
       const serverInspId = parseServerInspectionId(localInspId);
       const localInspection = await getInspectionById(localInspId);
       const answers = await getAnswersForInspection(localInspId);
 
-      // Garante que todas as respostas locais estejam salvas sem duplicação (upsert por snapshotItemId)
-      for (const a of answers) {
-        const snapshotItemId = extractSnapshotItemId(a.item_id);
-        if (snapshotItemId == null) continue;
-        await fetchWithAuth(`/api/v1/inspecoes/${serverInspId}/respostas`, {
+      const snapshot = await fetchInspectionSnapshot(serverInspId);
+      const respostas = await Promise.all(answers.map(async (answer) => ({
+        snapshotItemId: await resolveSnapshotItemId(localInspId, answer.item_id, snapshot),
+        valor: String(answer.value ?? ''),
+        observacao: answer.observation ? String(answer.observation) : null,
+      })));
+      if (!snapshot.length || snapshot.some((item) => item.obrigatorio &&
+        !respostas.some((answer) => answer.snapshotItemId === item.id && answer.valor.trim()))) {
+        throw new Error('O checklist está incompleto. Confira os itens obrigatórios antes de concluir.');
+      }
+      // A resposta de /concluir pode ter se perdido depois de o servidor concluir.
+      const currentRes = await fetchWithAuth(`/api/v1/inspecoes/${serverInspId}`, { method: 'GET' });
+      if (!currentRes.ok) throw new Error('Não foi possível conferir o estado da inspeção. Tente novamente.');
+      const current = await currentRes.json();
+      if (current.status === 'CONCLUIDA' && current.revisaoAprovada !== false) {
+        const savedRes = await fetchWithAuth(`/api/v1/inspecoes/${serverInspId}/respostas`, { method: 'GET' });
+        const saved = savedRes.ok ? await savedRes.json() : null;
+        if (Array.isArray(saved) && respostas.every((answer) => saved.some((stored) =>
+          stored.snapshotItemId === answer.snapshotItemId && stored.valor === answer.valor &&
+          (stored.observacao || null) === answer.observacao))) {
+          return { success: true };
+        }
+        throw new Error('A inspeção está concluída, mas as respostas locais não foram confirmadas no servidor.');
+      }
+      // Reenvio por PUT preserva a resposta existente e não cria duplicatas.
+      for (const answer of respostas) {
+        const saved = await fetchWithAuth(`/api/v1/inspecoes/${serverInspId}/respostas`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            snapshotItemId,
-            valor: String(a.value ?? ''),
-            observacao: a.observation ? String(a.observation) : null,
-          }),
-        }).catch(() => {});
+          body: JSON.stringify(answer),
+        });
+        if (!saved.ok) throw new Error(`Não foi possível salvar a resposta (HTTP ${saved.status}). O envio permanece na fila.`);
       }
 
       // Valida pendências e limpa eventual reprovação anterior no servidor
@@ -854,12 +881,10 @@ export async function sendOutboxEvent(
         { method: 'POST' }
       );
 
-      if (!concluirRes.ok && concluirRes.status !== 409) {
+      if (!concluirRes.ok) {
         const errBody = await concluirRes.json().catch(() => null);
         const serverMsg = errBody?.mensagem || errBody?.message;
-        if (concluirRes.status === 400 && serverMsg) {
-          throw new Error(serverMsg);
-        }
+        throw new Error(serverMsg || `Não foi possível concluir a inspeção (HTTP ${concluirRes.status}). O envio permanece na fila.`);
       }
 
       const userSession = await loadSessionTokens();
@@ -897,10 +922,9 @@ export async function sendOutboxEvent(
         }),
       });
 
-      if (!concluirRes.ok && !syncRes.ok) {
-        throw new Error('Não foi possível concluir a inspeção no servidor.');
+      if (!syncRes.ok) {
+        throw new Error(`Não foi possível registrar a conclusão (HTTP ${syncRes.status}). O envio permanece na fila.`);
       }
-
       return { success: true };
     }
 
