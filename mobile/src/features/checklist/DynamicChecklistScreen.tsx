@@ -228,6 +228,9 @@ export const DynamicChecklistScreen: React.FC<DynamicChecklistScreenProps> = ({
       )}
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+        {items.length === 0 && (
+          <Text>Checklist indisponível. Sincronize esta inspeção para baixar os itens.</Text>
+        )}
         {Array.from(sectionsMap.entries()).map(([sectionTitle, sectionItems]) => (
           <View key={sectionTitle} style={styles.sectionBlock}>
             <View style={styles.sectionHeader}>

@@ -11,9 +11,9 @@ import {
   Platform,
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../theme';
+import { prepareEvidenceImage } from '../evidenceImage';
 
 interface NativeCameraModalProps {
   visible: boolean;
@@ -44,36 +44,7 @@ export const NativeCameraModal: React.FC<NativeCameraModalProps> = ({
       });
 
       if (photo && photo.uri) {
-        let finalUri = photo.uri;
-        let context: ReturnType<typeof ImageManipulator.manipulate> | null = null;
-        let imageRef: Awaited<ReturnType<ReturnType<typeof ImageManipulator.manipulate>['renderAsync']>> | null =
-          null;
-        try {
-          context = ImageManipulator.manipulate(photo.uri);
-          if (!photo.width || photo.width > 1600) {
-            context.resize({ width: 1600 });
-          }
-          imageRef = await context.renderAsync();
-          const saved = await imageRef.saveAsync({
-            format: SaveFormat.JPEG,
-            compress: 0.7,
-            base64: false,
-          });
-          if (saved?.uri) {
-            finalUri = saved.uri;
-          }
-        } catch (resizeErr) {
-          console.log('[NativeCameraModal] Falha ao redimensionar foto, usando original:', resizeErr);
-        } finally {
-          try {
-            imageRef?.release?.();
-          } catch {}
-          try {
-            context?.release?.();
-          } catch {}
-        }
-
-        setPhotoUri(finalUri);
+        setPhotoUri(await prepareEvidenceImage(photo));
       }
     } catch (err: any) {
       Alert.alert('Erro ao fotografar', err.message || 'Falha na câmera.');
