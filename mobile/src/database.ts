@@ -164,8 +164,9 @@ export async function initDatabase() {
     `);
   } catch {}
 
-  // Remove inspeções canceladas (FAILED) e concluídas/aprovadas já sincronizadas existentes no banco local
+  // Libera eventos que tenham ficado presos em SYNCING por fechamento abrupto e remove concluídas/canceladas antigas
   try {
+    await db.runAsync(`UPDATE sync_outbox SET status = 'PENDING' WHERE status = 'SYNCING'`);
     const staleRows = await db.getAllAsync<{ id: string }>(
       `SELECT id FROM inspections WHERE status = 'FAILED' OR (status IN ('COMPLETED', 'APPROVED') AND sync_status != 'PENDING')`
     );
@@ -568,6 +569,82 @@ export async function updateOutboxStatus(
   );
 }
 
+export interface OutboxInspectionSummary {
+  inspection: Inspection;
+  status: 'PENDING' | 'SYNCING' | 'ERROR';
+  pendingEvents: OutboxRecord[];
+  pendingCount: number;
+  errorCount: number;
+  latestError: string | null;
+  latestAt: string;
+  totalAttempts: number;
+}
+
+export async function getInspectionsReadyToUpload(): Promise<OutboxInspectionSummary[]> {
+  const db = await getDatabase();
+  const inspections = await db.getAllAsync<Inspection>(
+    `SELECT * FROM inspections`
+  );
+  const inspMap = new Map<string, Inspection>();
+  for (const insp of inspections) {
+    inspMap.set(String(insp.id), insp);
+  }
+
+  const outboxRows = await db.getAllAsync<OutboxRecord>(
+    `SELECT * FROM sync_outbox WHERE status IN ('PENDING', 'SYNCING', 'ERROR') ORDER BY created_at DESC`
+  );
+
+  const grouped = new Map<string, OutboxRecord[]>();
+  for (const row of outboxRows) {
+    const inspId = extractInspectionIdFromPayload(row.entity_id, row.payload_json);
+    if (!inspId || !inspMap.has(inspId)) continue;
+    const list = grouped.get(inspId) || [];
+    list.push(row);
+    grouped.set(inspId, list);
+  }
+
+  const summaries: OutboxInspectionSummary[] = [];
+
+  for (const [inspId, insp] of inspMap.entries()) {
+    const events = grouped.get(inspId) || [];
+    if (events.length === 0 && insp.sync_status !== 'PENDING') {
+      continue;
+    }
+
+    const errorEvents = events.filter((e) => e.status === 'ERROR');
+    const syncingEvents = events.filter((e) => e.status === 'SYNCING');
+    const summaryStatus: 'PENDING' | 'SYNCING' | 'ERROR' =
+      errorEvents.length > 0
+        ? 'ERROR'
+        : syncingEvents.length > 0
+        ? 'SYNCING'
+        : 'PENDING';
+
+    const latestAt =
+      events[0]?.updated_at ||
+      events[0]?.created_at ||
+      insp.completed_at ||
+      insp.started_at ||
+      new Date().toISOString();
+
+    const totalAttempts = events.reduce((acc, ev) => acc + (ev.attempts || 0), 0);
+
+    summaries.push({
+      inspection: insp,
+      status: summaryStatus,
+      pendingEvents: events,
+      pendingCount: events.length,
+      errorCount: errorEvents.length,
+      latestError: errorEvents[0]?.error_message || null,
+      latestAt,
+      totalAttempts,
+    });
+  }
+
+  summaries.sort((a, b) => b.latestAt.localeCompare(a.latestAt));
+  return summaries;
+}
+
 export async function getSyncStats() {
   const db = await getDatabase();
   const activeIds = await getActiveInspectionIdsSet(db);
@@ -581,7 +658,7 @@ export async function getSyncStats() {
   for (const row of rows) {
     const inspId = extractInspectionIdFromPayload(row.entity_id, row.payload_json);
     if (!inspId || !activeIds.has(inspId)) continue;
-    if (row.status === 'PENDING') pending++;
+    if (row.status === 'PENDING' || row.status === 'SYNCING') pending++;
     else if (row.status === 'ERROR') error++;
     else if (row.status === 'SYNCED') synced++;
   }
@@ -804,8 +881,19 @@ function mapServerResponseTypeToLocal(
 function formatServerDate(isoDate?: string | null): string {
   if (!isoDate) return 'Data não informada';
   try {
-    const dt = new Date(isoDate);
-    if (isNaN(dt.getTime())) return String(isoDate);
+    const raw = String(isoDate).trim();
+    // Se vier sem sufixo de fuso horário (LocalDateTime do Spring), preserva data/hora exatas sem deslocamento UTC
+    const localMatch = raw.match(
+      /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/
+    );
+    const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+    if (localMatch && !hasExplicitTz) {
+      const [, yyyy, mm, dd, hh = '00', min = '00'] = localMatch;
+      return `${dd}/${mm}/${yyyy} às ${hh}:${min}`;
+    }
+
+    const dt = new Date(raw);
+    if (isNaN(dt.getTime())) return raw;
     const dd = String(dt.getDate()).padStart(2, '0');
     const mm = String(dt.getMonth() + 1).padStart(2, '0');
     const yyyy = dt.getFullYear();

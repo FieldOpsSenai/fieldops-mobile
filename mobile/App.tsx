@@ -56,7 +56,7 @@ export default function App() {
         }
         try {
           const stats = await getSyncStats();
-          setPendingSyncCount(stats.pending);
+          setPendingSyncCount(stats.pending + stats.error);
         } catch {}
       } catch (err) {
         console.error('Falha ao iniciar SQLite:', err);
@@ -82,7 +82,7 @@ export default function App() {
   const refreshSyncBadge = async () => {
     try {
       const stats = await getSyncStats();
-      setPendingSyncCount(stats.pending);
+      setPendingSyncCount(stats.pending + stats.error);
     } catch (err) {
       console.log('Erro ao atualizar badge de sync:', err);
     }

@@ -19,6 +19,25 @@ export const DEFAULT_API_URL =
 export const API_URL = DEFAULT_API_URL;
 
 let runtimeApiUrl: string = DEFAULT_API_URL;
+let serverClockOffsetMs: number | null = null;
+
+export function syncServerClockFromResponse(res: Response): void {
+  try {
+    const dateHeader = res.headers?.get?.('date');
+    if (!dateHeader) return;
+    const srvMs = Date.parse(dateHeader);
+    if (!Number.isNaN(srvMs)) {
+      serverClockOffsetMs = srvMs - Date.now();
+    }
+  } catch {}
+}
+
+export function getSyncedNow(): Date {
+  if (serverClockOffsetMs != null) {
+    return new Date(Date.now() + serverClockOffsetMs);
+  }
+  return new Date();
+}
 
 export function normalizeApiBaseUrl(raw: string): string {
   let cleaned = raw.trim();
@@ -329,6 +348,7 @@ export async function fetchWithAuth(
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
+      syncServerClockFromResponse(res);
       return res;
     } catch (err) {
       clearTimeout(timeoutId);

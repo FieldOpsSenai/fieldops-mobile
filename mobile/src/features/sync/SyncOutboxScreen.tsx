@@ -14,24 +14,44 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../../theme';
 import { Badge } from '../../components/Badge';
 import { OutboxRecord } from '../../types';
-import { getAllOutboxRecords, getInspections, getSyncStats } from '../../database';
+import {
+  getInspectionsReadyToUpload,
+  getSyncStats,
+  OutboxInspectionSummary,
+} from '../../database';
 import { processOutboxQueue, pullServerData, getSyncMetadata, SyncMetadata } from '../../sync';
 
-function getRecordInspectionLabel(
-  rec: OutboxRecord,
-  inspMap: Record<string, { code: string; title: string }>
-): string | null {
-  try {
-    const parsed = JSON.parse(rec.payload_json);
-    const inspId = parsed?.inspectionId != null ? String(parsed.inspectionId) : String(rec.entity_id);
-    const info = inspMap[inspId];
-    if (info) {
-      return `${info.code} • ${info.title}`;
-    }
-    return inspId ? `Inspeção #${inspId}` : null;
-  } catch {
-    return null;
+function summarizePendingSteps(events: OutboxRecord[], inspStatus: string): string {
+  if (events.length === 0) {
+    return inspStatus === 'COMPLETED'
+      ? 'Inspeção concluída localmente aguardando envio.'
+      : 'Alterações locais aguardando envio.';
   }
+
+  let hasStart = false;
+  let answerCount = 0;
+  let photoCount = 0;
+  let hasComplete = false;
+
+  for (const ev of events) {
+    if (ev.event_type === 'START_INSPECTION') hasStart = true;
+    else if (ev.event_type === 'SAVE_ANSWER') answerCount++;
+    else if (ev.event_type === 'ATTACH_EVIDENCE') photoCount++;
+    else if (ev.event_type === 'COMPLETE_INSPECTION') hasComplete = true;
+  }
+
+  const parts: string[] = [];
+  if (hasStart) parts.push('Início');
+  if (answerCount > 0) parts.push(`${answerCount} resposta(s)`);
+  if (photoCount > 0) parts.push(`${photoCount} foto(s)`);
+  if (hasComplete) parts.push('Conclusão');
+  return parts.length > 0 ? `Fila: ${parts.join(' • ')}` : `${events.length} pendência(s)`;
+}
+
+function formatOutboxStatusLabel(status: OutboxInspectionSummary['status']): string {
+  if (status === 'ERROR') return 'Falha no Envio';
+  if (status === 'SYNCING') return 'Enviando';
+  return 'Pronta p/ Subir';
 }
 
 interface SyncOutboxScreenProps {
@@ -43,10 +63,7 @@ export const SyncOutboxScreen: React.FC<SyncOutboxScreenProps> = ({
   onSyncCompleted,
   refreshTrigger = 0,
 }) => {
-  const [records, setRecords] = useState<OutboxRecord[]>([]);
-  const [inspectionLabels, setInspectionLabels] = useState<
-    Record<string, { code: string; title: string }>
-  >({});
+  const [readyInspections, setReadyInspections] = useState<OutboxInspectionSummary[]>([]);
   const [stats, setStats] = useState({ pending: 0, synced: 0, error: 0 });
   const [syncMeta, setSyncMeta] = useState<SyncMetadata>({
     last_sync_at: null,
@@ -62,20 +79,13 @@ export const SyncOutboxScreen: React.FC<SyncOutboxScreenProps> = ({
       const net = await NetInfo.fetch();
       setIsOnline(Boolean(net.isConnected));
 
-      const [outbox, activeInspections, st, meta] = await Promise.all([
-        getAllOutboxRecords(),
-        getInspections(),
+      const [readyList, st, meta] = await Promise.all([
+        getInspectionsReadyToUpload(),
         getSyncStats(),
         getSyncMetadata(),
       ]);
 
-      const labelsMap: Record<string, { code: string; title: string }> = {};
-      for (const insp of activeInspections) {
-        labelsMap[String(insp.id)] = { code: insp.code, title: insp.title };
-      }
-
-      setRecords(outbox);
-      setInspectionLabels(labelsMap);
+      setReadyInspections(readyList);
       setStats(st);
       setSyncMeta(meta);
     } catch (err) {
@@ -245,52 +255,58 @@ export const SyncOutboxScreen: React.FC<SyncOutboxScreenProps> = ({
           )}
         </TouchableOpacity>
 
-        {/* Outbox Records List */}
+        {/* Ready-to-Upload Inspections List */}
         <View style={styles.historySection}>
-          <Text style={styles.historyTitle}>Eventos Recentes do Outbox</Text>
+          <Text style={styles.historyTitle}>Inspeções Prontas para Subir</Text>
 
-          {records.length === 0 ? (
+          {readyInspections.length === 0 ? (
             <View style={styles.emptyCard}>
-              <Ionicons name="file-tray-outline" size={36} color={colors.textMuted} />
-              <Text style={styles.emptyText}>Nenhum evento registrado na fila ainda.</Text>
+              <Ionicons name="checkmark-done-circle-outline" size={36} color={colors.success} />
+              <Text style={styles.emptyText}>
+                Nenhuma inspeção aguardando envio. Tudo sincronizado com a AWS.
+              </Text>
             </View>
           ) : (
-            records.map((rec) => {
-              const projectLabel = getRecordInspectionLabel(rec, inspectionLabels);
-              return (
-                <View key={rec.id} style={styles.recordCard}>
-                  <View style={styles.recordHeader}>
-                    <Text style={styles.recordType}>{rec.event_type}</Text>
-                    <Badge label={rec.status} type={rec.status} />
-                  </View>
-
-                  {projectLabel && (
-                    <Text style={styles.recordProject} numberOfLines={1}>
-                      Projeto: {projectLabel}
-                    </Text>
-                  )}
-
-                  <Text style={styles.recordId}>UUID: {rec.id}</Text>
-
-                  {rec.error_message && (
-                    <Text style={styles.recordError}>
-                      Erro:{' '}
-                      {rec.error_message
-                        .replace(/\s*\(HTTP\s*\d+\)/gi, '')
-                        .replace(/Servidor retornou HTTP\s*\d+\s*/gi, 'Não foi possível ')
-                        .trim()}
-                    </Text>
-                  )}
-
-                  <View style={styles.recordFooter}>
-                    <Text style={styles.recordDate}>
-                      {new Date(rec.created_at).toLocaleTimeString()}
-                    </Text>
-                    <Text style={styles.recordAttempts}>Tentativas: {rec.attempts}</Text>
-                  </View>
+            readyInspections.map((item) => (
+              <View key={item.inspection.id} style={styles.recordCard}>
+                <View style={styles.recordHeader}>
+                  <Text style={styles.recordProject} numberOfLines={1}>
+                    {item.inspection.code} • {item.inspection.title}
+                  </Text>
+                  <Badge
+                    label={formatOutboxStatusLabel(item.status)}
+                    type={item.status}
+                  />
                 </View>
-              );
-            })
+
+                <Text style={styles.recordClient} numberOfLines={1}>
+                  {item.inspection.client_name} • {item.inspection.location_name}
+                </Text>
+
+                <Text style={styles.recordSteps}>
+                  {summarizePendingSteps(item.pendingEvents, item.inspection.status)}
+                </Text>
+
+                {item.latestError && (
+                  <Text style={styles.recordError}>
+                    Erro:{' '}
+                    {item.latestError
+                      .replace(/\s*\(HTTP\s*\d+\)/gi, '')
+                      .replace(/Servidor retornou HTTP\s*\d+\s*/gi, 'Não foi possível ')
+                      .trim()}
+                  </Text>
+                )}
+
+                <View style={styles.recordFooter}>
+                  <Text style={styles.recordDate}>
+                    {new Date(item.latestAt).toLocaleTimeString()}
+                  </Text>
+                  <Text style={styles.recordAttempts}>
+                    Tentativas: {item.totalAttempts}
+                  </Text>
+                </View>
+              </View>
+            ))
           )}
         </View>
       </View>
@@ -469,10 +485,21 @@ const styles = StyleSheet.create({
     fontFamily: 'monospace',
   },
   recordProject: {
-    fontSize: 12,
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.text,
+    flex: 1,
+    marginRight: 8,
+  },
+  recordClient: {
+    fontSize: 11,
+    color: colors.textSecondary,
+    marginBottom: 4,
+  },
+  recordSteps: {
+    fontSize: 11,
     fontWeight: '600',
     color: colors.primaryDark,
-    marginBottom: 2,
   },
   recordId: {
     fontSize: 11,

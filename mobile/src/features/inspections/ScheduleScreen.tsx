@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -6,6 +6,7 @@ import {
   ScrollView,
   TouchableOpacity,
   RefreshControl,
+  AppState,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../../theme';
@@ -13,6 +14,7 @@ import { Badge } from '../../components/Badge';
 import { Inspection } from '../../types';
 import { getInspections } from '../../database';
 import { pullServerData } from '../../sync';
+import { getSyncedNow } from '../../api';
 
 interface ScheduleScreenProps {
   onSelectInspection: (inspection: Inspection) => void;
@@ -102,29 +104,78 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
   onSelectInspection,
   refreshTrigger = 0,
 }) => {
-  const today = useMemo(() => new Date(), []);
+  const initialNow = getSyncedNow();
+  const [nowDate, setNowDate] = useState<Date>(initialNow);
+  const lastTodayRef = useRef({
+    day: initialNow.getDate(),
+    month: initialNow.getMonth(),
+    year: initialNow.getFullYear(),
+  });
 
   const [inspections, setInspections] = useState<Inspection[]>([]);
   const [refreshing, setRefreshing] = useState(false);
-  const [viewYear, setViewYear] = useState(today.getFullYear());
-  const [viewMonth, setViewMonth] = useState(today.getMonth());
+  const [viewYear, setViewYear] = useState(initialNow.getFullYear());
+  const [viewMonth, setViewMonth] = useState(initialNow.getMonth());
   const [selectedDate, setSelectedDate] = useState<{
     day: number;
     month: number;
     year: number;
   }>({
-    day: today.getDate(),
-    month: today.getMonth(),
-    year: today.getFullYear(),
+    day: initialNow.getDate(),
+    month: initialNow.getMonth(),
+    year: initialNow.getFullYear(),
   });
 
+  const syncCurrentCalendarDay = useCallback(() => {
+    const freshNow = getSyncedNow();
+    setNowDate(freshNow);
+
+    const newToday = {
+      day: freshNow.getDate(),
+      month: freshNow.getMonth(),
+      year: freshNow.getFullYear(),
+    };
+    const prevToday = lastTodayRef.current;
+    const dayChanged =
+      prevToday.day !== newToday.day ||
+      prevToday.month !== newToday.month ||
+      prevToday.year !== newToday.year;
+
+    if (dayChanged) {
+      lastTodayRef.current = newToday;
+      setSelectedDate((prevSel) => {
+        if (
+          prevSel.day === prevToday.day &&
+          prevSel.month === prevToday.month &&
+          prevSel.year === prevToday.year
+        ) {
+          setViewYear(newToday.year);
+          setViewMonth(newToday.month);
+          return newToday;
+        }
+        return prevSel;
+      });
+    }
+  }, []);
+
   useEffect(() => {
+    syncCurrentCalendarDay();
     getInspections().then(setInspections);
-  }, [refreshTrigger]);
+  }, [refreshTrigger, syncCurrentCalendarDay]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        syncCurrentCalendarDay();
+      }
+    });
+    return () => sub.remove();
+  }, [syncCurrentCalendarDay]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
     await pullServerData();
+    syncCurrentCalendarDay();
     const updated = await getInspections();
     setInspections(updated);
     setRefreshing(false);
@@ -170,9 +221,12 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
   };
 
   const handleGoToToday = () => {
-    const d = today.getDate();
-    const m = today.getMonth();
-    const y = today.getFullYear();
+    const freshNow = getSyncedNow();
+    setNowDate(freshNow);
+    const d = freshNow.getDate();
+    const m = freshNow.getMonth();
+    const y = freshNow.getFullYear();
+    lastTodayRef.current = { day: d, month: m, year: y };
     setViewMonth(m);
     setViewYear(y);
     setSelectedDate({ day: d, month: m, year: y });
@@ -184,9 +238,9 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
   ) => a.day === b.day && a.month === b.month && a.year === b.year;
 
   const todayObj = {
-    day: today.getDate(),
-    month: today.getMonth(),
-    year: today.getFullYear(),
+    day: nowDate.getDate(),
+    month: nowDate.getMonth(),
+    year: nowDate.getFullYear(),
   };
 
   // Verifica se uma inspeção pertence a uma data específica
@@ -194,17 +248,14 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
     inspection: Inspection,
     target: { day: number; month: number; year: number }
   ) => {
-    const raw = inspection.scheduled_date || '';
-    if (raw.toLowerCase().includes('hoje')) {
+    const raw = (inspection.scheduled_date || '').trim();
+    if (!raw || raw === 'Data não informada' || raw.toLowerCase().includes('hoje')) {
       return isSameDay(target, todayObj);
     }
     const dd = String(target.day).padStart(2, '0');
     const mm = String(target.month + 1).padStart(2, '0');
     const yyyy = String(target.year);
-    if (raw.includes(`${dd}/${mm}/${yyyy}`) || raw.includes(`${yyyy}-${mm}-${dd}`)) {
-      return true;
-    }
-    return isSameDay(target, todayObj);
+    return raw.includes(`${dd}/${mm}/${yyyy}`) || raw.includes(`${yyyy}-${mm}-${dd}`);
   };
 
   const hasInspectionsOnDate = (target: {
@@ -215,18 +266,23 @@ export const ScheduleScreen: React.FC<ScheduleScreenProps> = ({
 
   const dayInspections = useMemo(
     () => inspections.filter((i) => doesInspectionMatchDate(i, selectedDate)),
-    [inspections, selectedDate]
+    [inspections, selectedDate, nowDate]
   );
 
-  const morningItems = dayInspections.filter(
-    (i) => i.scheduled_date.includes('08:') || i.scheduled_date.includes('11:')
-  );
+  const extractHour = (scheduledDate?: string | null): number | null => {
+    const match = String(scheduledDate || '').match(/(?:às\s*|T|\s)(\d{1,2}):\d{2}/i);
+    return match ? Number(match[1]) : null;
+  };
 
-  const afternoonItems = dayInspections.filter(
-    (i) =>
-      i.scheduled_date.includes('14:') ||
-      !morningItems.some((m) => m.id === i.id)
-  );
+  const morningItems = dayInspections.filter((i) => {
+    const h = extractHour(i.scheduled_date);
+    return h != null && h < 12;
+  });
+
+  const afternoonItems = dayInspections.filter((i) => {
+    const h = extractHour(i.scheduled_date);
+    return h == null || h >= 12;
+  });
 
   const selectedWeekdayName =
     FULL_WEEKDAYS[
