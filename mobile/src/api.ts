@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { File } from 'expo-file-system';
 import { CriticalityLevel, OutboxRecord, User } from './types';
 import {
   getAuthSession,
@@ -626,7 +627,34 @@ export async function sendOutboxEvent(
       );
 
       if (!response.ok && response.status !== 409 && response.status !== 400) {
-        throw new Error('Não foi possível registrar o início da inspeção no servidor.');
+        const errBody = await response.json().catch(() => null);
+        const serverMsg = errBody?.mensagem || errBody?.message;
+
+        try {
+          const checkRes = await fetchWithAuth(`/api/v1/inspecoes/${serverInspId}`, {
+            method: 'GET',
+          });
+          if (checkRes.status === 404) {
+            return { success: true, data: { skipped: true, reason: 'not_found' } };
+          }
+          if (checkRes.ok) {
+            const current = await checkRes.json().catch(() => null);
+            const currentStatus = String(current?.status || '').trim().toUpperCase();
+            if (
+              currentStatus === 'EM_ANDAMENTO' ||
+              currentStatus === 'CONCLUIDA' ||
+              currentStatus === 'EM_REVISAO' ||
+              currentStatus === 'APROVADA' ||
+              currentStatus === 'CANCELADA'
+            ) {
+              return { success: true, data: current };
+            }
+          }
+        } catch {}
+
+        throw new Error(
+          serverMsg || 'Não foi possível registrar o início da inspeção no servidor.'
+        );
       }
 
       const data = await response.json().catch(() => ({}));
@@ -733,11 +761,23 @@ export async function sendOutboxEvent(
         const blob = await blobRes.blob();
         formData.append('arquivo', blob, filename);
       } else {
-        formData.append('arquivo', {
-          uri: fileUri,
-          name: filename,
-          type: 'image/jpeg',
-        } as any);
+        const localFile = new File(fileUri);
+        if (!localFile.exists) {
+          throw new Error('Arquivo da foto não encontrado no dispositivo.');
+        }
+        // No Expo SDK 58 (expo/fetch convertFormData), partes de arquivo precisam expor bytes() ou Blob
+        formData.append(
+          'arquivo',
+          {
+            name: filename,
+            type: localFile.type || 'image/jpeg',
+            bytes: () => localFile.bytes(),
+          } as any
+        );
+      }
+
+      if (snapshotItemId != null) {
+        formData.append('snapshotItemId', String(snapshotItemId));
       }
 
       const query =
@@ -748,11 +788,18 @@ export async function sendOutboxEvent(
           method: 'POST',
           body: formData,
         },
-        20000
+        60000
       );
 
       if (!response.ok) {
-        throw new Error('Não foi possível enviar a foto de evidência para o servidor.');
+        if (response.status === 404) {
+          return { success: true, data: { skipped: true, reason: 'not_found' } };
+        }
+        const errBody = await response.json().catch(() => null);
+        const serverMsg = errBody?.mensagem || errBody?.message;
+        throw new Error(
+          serverMsg || 'Não foi possível enviar a foto de evidência para o servidor.'
+        );
       }
 
       const data = await response.json().catch(() => ({}));

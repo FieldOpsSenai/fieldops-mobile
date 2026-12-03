@@ -14,8 +14,25 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../../theme';
 import { Badge } from '../../components/Badge';
 import { OutboxRecord } from '../../types';
-import { getAllOutboxRecords, getSyncStats } from '../../database';
+import { getAllOutboxRecords, getInspections, getSyncStats } from '../../database';
 import { processOutboxQueue, pullServerData, getSyncMetadata, SyncMetadata } from '../../sync';
+
+function getRecordInspectionLabel(
+  rec: OutboxRecord,
+  inspMap: Record<string, { code: string; title: string }>
+): string | null {
+  try {
+    const parsed = JSON.parse(rec.payload_json);
+    const inspId = parsed?.inspectionId != null ? String(parsed.inspectionId) : String(rec.entity_id);
+    const info = inspMap[inspId];
+    if (info) {
+      return `${info.code} • ${info.title}`;
+    }
+    return inspId ? `Inspeção #${inspId}` : null;
+  } catch {
+    return null;
+  }
+}
 
 interface SyncOutboxScreenProps {
   onSyncCompleted?: () => void;
@@ -27,6 +44,9 @@ export const SyncOutboxScreen: React.FC<SyncOutboxScreenProps> = ({
   refreshTrigger = 0,
 }) => {
   const [records, setRecords] = useState<OutboxRecord[]>([]);
+  const [inspectionLabels, setInspectionLabels] = useState<
+    Record<string, { code: string; title: string }>
+  >({});
   const [stats, setStats] = useState({ pending: 0, synced: 0, error: 0 });
   const [syncMeta, setSyncMeta] = useState<SyncMetadata>({
     last_sync_at: null,
@@ -42,13 +62,21 @@ export const SyncOutboxScreen: React.FC<SyncOutboxScreenProps> = ({
       const net = await NetInfo.fetch();
       setIsOnline(Boolean(net.isConnected));
 
-      const outbox = await getAllOutboxRecords();
+      const [outbox, activeInspections, st, meta] = await Promise.all([
+        getAllOutboxRecords(),
+        getInspections(),
+        getSyncStats(),
+        getSyncMetadata(),
+      ]);
+
+      const labelsMap: Record<string, { code: string; title: string }> = {};
+      for (const insp of activeInspections) {
+        labelsMap[String(insp.id)] = { code: insp.code, title: insp.title };
+      }
+
       setRecords(outbox);
-
-      const st = await getSyncStats();
+      setInspectionLabels(labelsMap);
       setStats(st);
-
-      const meta = await getSyncMetadata();
       setSyncMeta(meta);
     } catch (err) {
       console.log('Erro ao carregar outbox:', err);
@@ -227,33 +255,42 @@ export const SyncOutboxScreen: React.FC<SyncOutboxScreenProps> = ({
               <Text style={styles.emptyText}>Nenhum evento registrado na fila ainda.</Text>
             </View>
           ) : (
-            records.map((rec) => (
-              <View key={rec.id} style={styles.recordCard}>
-                <View style={styles.recordHeader}>
-                  <Text style={styles.recordType}>{rec.event_type}</Text>
-                  <Badge label={rec.status} type={rec.status} />
+            records.map((rec) => {
+              const projectLabel = getRecordInspectionLabel(rec, inspectionLabels);
+              return (
+                <View key={rec.id} style={styles.recordCard}>
+                  <View style={styles.recordHeader}>
+                    <Text style={styles.recordType}>{rec.event_type}</Text>
+                    <Badge label={rec.status} type={rec.status} />
+                  </View>
+
+                  {projectLabel && (
+                    <Text style={styles.recordProject} numberOfLines={1}>
+                      Projeto: {projectLabel}
+                    </Text>
+                  )}
+
+                  <Text style={styles.recordId}>UUID: {rec.id}</Text>
+
+                  {rec.error_message && (
+                    <Text style={styles.recordError}>
+                      Erro:{' '}
+                      {rec.error_message
+                        .replace(/\s*\(HTTP\s*\d+\)/gi, '')
+                        .replace(/Servidor retornou HTTP\s*\d+\s*/gi, 'Não foi possível ')
+                        .trim()}
+                    </Text>
+                  )}
+
+                  <View style={styles.recordFooter}>
+                    <Text style={styles.recordDate}>
+                      {new Date(rec.created_at).toLocaleTimeString()}
+                    </Text>
+                    <Text style={styles.recordAttempts}>Tentativas: {rec.attempts}</Text>
+                  </View>
                 </View>
-
-                <Text style={styles.recordId}>UUID: {rec.id}</Text>
-
-                {rec.error_message && (
-                  <Text style={styles.recordError}>
-                    Erro:{' '}
-                    {rec.error_message
-                      .replace(/\s*\(HTTP\s*\d+\)/gi, '')
-                      .replace(/Servidor retornou HTTP\s*\d+\s*/gi, 'Não foi possível ')
-                      .trim()}
-                  </Text>
-                )}
-
-                <View style={styles.recordFooter}>
-                  <Text style={styles.recordDate}>
-                    {new Date(rec.created_at).toLocaleTimeString()}
-                  </Text>
-                  <Text style={styles.recordAttempts}>Tentativas: {rec.attempts}</Text>
-                </View>
-              </View>
-            ))
+              );
+            })
           )}
         </View>
       </View>
@@ -430,6 +467,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.text,
     fontFamily: 'monospace',
+  },
+  recordProject: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.primaryDark,
+    marginBottom: 2,
   },
   recordId: {
     fontSize: 11,

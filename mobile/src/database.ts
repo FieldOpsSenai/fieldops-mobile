@@ -172,6 +172,7 @@ export async function initDatabase() {
     for (const row of staleRows) {
       await deleteLocalInspectionCascade(db, row.id);
     }
+    await purgeOrphanOutboxRecords(db);
   } catch {}
 }
 
@@ -484,18 +485,65 @@ export async function queueOutboxEvent(
   return id;
 }
 
+function extractInspectionIdFromPayload(
+  entityId: string,
+  payloadJson: string
+): string | null {
+  try {
+    const parsed = JSON.parse(payloadJson);
+    if (parsed?.inspectionId != null) {
+      return String(parsed.inspectionId);
+    }
+  } catch {}
+  return entityId ? String(entityId) : null;
+}
+
+async function purgeOrphanOutboxRecords(db: SQLite.SQLiteDatabase): Promise<void> {
+  const activeRows = await db.getAllAsync<{ id: string }>(`SELECT id FROM inspections`);
+  const activeIds = new Set(activeRows.map((r) => String(r.id)));
+  const outboxRows = await db.getAllAsync<{
+    id: string;
+    entity_id: string;
+    payload_json: string;
+  }>(`SELECT id, entity_id, payload_json FROM sync_outbox`);
+
+  for (const row of outboxRows) {
+    const inspId = extractInspectionIdFromPayload(row.entity_id, row.payload_json);
+    if (!inspId || !activeIds.has(inspId)) {
+      await db.runAsync(`DELETE FROM sync_outbox WHERE id = ?`, row.id);
+    }
+  }
+}
+
+async function getActiveInspectionIdsSet(db: SQLite.SQLiteDatabase): Promise<Set<string>> {
+  const rows = await db.getAllAsync<{ id: string }>(`SELECT id FROM inspections`);
+  return new Set(rows.map((r) => String(r.id)));
+}
+
 export async function getOutboxPending(): Promise<OutboxRecord[]> {
   const db = await getDatabase();
-  return db.getAllAsync<OutboxRecord>(
+  const activeIds = await getActiveInspectionIdsSet(db);
+  const rows = await db.getAllAsync<OutboxRecord>(
     `SELECT * FROM sync_outbox WHERE status IN ('PENDING', 'ERROR') ORDER BY created_at ASC`
   );
+  return rows.filter((row) => {
+    const inspId = extractInspectionIdFromPayload(row.entity_id, row.payload_json);
+    return Boolean(inspId && activeIds.has(inspId));
+  });
 }
 
 export async function getAllOutboxRecords(): Promise<OutboxRecord[]> {
   const db = await getDatabase();
-  return db.getAllAsync<OutboxRecord>(
-    `SELECT * FROM sync_outbox ORDER BY created_at DESC LIMIT 50`
+  const activeIds = await getActiveInspectionIdsSet(db);
+  const rows = await db.getAllAsync<OutboxRecord>(
+    `SELECT * FROM sync_outbox ORDER BY created_at DESC LIMIT 100`
   );
+  return rows
+    .filter((row) => {
+      const inspId = extractInspectionIdFromPayload(row.entity_id, row.payload_json);
+      return Boolean(inspId && activeIds.has(inspId));
+    })
+    .slice(0, 50);
 }
 
 export async function updateOutboxStatus(
@@ -522,21 +570,23 @@ export async function updateOutboxStatus(
 
 export async function getSyncStats() {
   const db = await getDatabase();
-  const pending = await db.getAllAsync<{ count: number }>(
-    `SELECT count(*) as count FROM sync_outbox WHERE status = 'PENDING'`
-  );
-  const error = await db.getAllAsync<{ count: number }>(
-    `SELECT count(*) as count FROM sync_outbox WHERE status = 'ERROR'`
-  );
-  const synced = await db.getAllAsync<{ count: number }>(
-    `SELECT count(*) as count FROM sync_outbox WHERE status = 'SYNCED'`
+  const activeIds = await getActiveInspectionIdsSet(db);
+  const rows = await db.getAllAsync<Pick<OutboxRecord, 'status' | 'entity_id' | 'payload_json'>>(
+    `SELECT status, entity_id, payload_json FROM sync_outbox`
   );
 
-  return {
-    pending: pending[0]?.count || 0,
-    error: error[0]?.count || 0,
-    synced: synced[0]?.count || 0,
-  };
+  let pending = 0;
+  let error = 0;
+  let synced = 0;
+  for (const row of rows) {
+    const inspId = extractInspectionIdFromPayload(row.entity_id, row.payload_json);
+    if (!inspId || !activeIds.has(inspId)) continue;
+    if (row.status === 'PENDING') pending++;
+    else if (row.status === 'ERROR') error++;
+    else if (row.status === 'SYNCED') synced++;
+  }
+
+  return { pending, error, synced };
 }
 
 export async function authenticateUser(email: string, pass: string): Promise<User | null> {
@@ -798,7 +848,17 @@ async function deleteLocalInspectionCascade(
     `SELECT id FROM inspections WHERE id = ? LIMIT 1`,
     inspectionId
   );
-  await db.runAsync(`DELETE FROM sync_outbox WHERE entity_id = ?`, inspectionId);
+  const outboxRows = await db.getAllAsync<{
+    id: string;
+    entity_id: string;
+    payload_json: string;
+  }>(`SELECT id, entity_id, payload_json FROM sync_outbox`);
+  for (const row of outboxRows) {
+    const linkedInspId = extractInspectionIdFromPayload(row.entity_id, row.payload_json);
+    if (linkedInspId === inspectionId || row.entity_id === inspectionId) {
+      await db.runAsync(`DELETE FROM sync_outbox WHERE id = ?`, row.id);
+    }
+  }
   await db.runAsync(`DELETE FROM inspection_answers WHERE inspection_id = ?`, inspectionId);
   await db.runAsync(`DELETE FROM evidence_photos WHERE inspection_id = ?`, inspectionId);
   await db.runAsync(`DELETE FROM inspection_items WHERE inspection_id = ?`, inspectionId);
@@ -1087,6 +1147,8 @@ export async function syncServerDataToLocalDb(payload: {
       if (removed) removedCount++;
     }
   }
+
+  await purgeOrphanOutboxRecords(db);
 
   return { activeCount, removedCount };
 }
